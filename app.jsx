@@ -38,6 +38,10 @@ const THAI_MONTHS_FULL = ['มกราคม','กุมภาพันธ์',
                           'กรกฎาคม','สิงหาคม','กันยายน','ตุลาคม','พฤศจิกายน','ธันวาคม'];
 const thaiDateFull = (d) => `${d.getDate()} ${THAI_MONTHS_FULL[d.getMonth()]} ${d.getFullYear() + 543}`;
 const thaiClock = (d) => `${String(d.getHours()).padStart(2, '0')}.${String(d.getMinutes()).padStart(2, '0')} น.`;
+// บอกเป็น "รอบข้อมูล" เต็มชั่วโมง ไม่ใช่นาทีที่ผู้ใช้บังเอิญเปิดดู
+// (ข้อมูลดึงรอบละ 1 ชั่วโมง เปิดดู 08.06 น. ก็ยังเป็นข้อมูลของรอบ 08.00 น.)
+const thaiHourRound = (d) => `${String(d.getHours()).padStart(2, '0')}.00 น.`;
+const thaiDateShort = (d) => `${d.getDate()} ${THAI_MONTHS[d.getMonth()]} ${(d.getFullYear() + 543).toString().slice(-2)}`;
 
 // ====== Export DISTRICTS เป็นไฟล์ Excel ======
 window.exportToExcel = () => {
@@ -605,7 +609,7 @@ const PrintOnePageSheet = ({ page, pageMeta, now, status }) => {
         <div>
           <div className="print-title">{pageMeta.title}</div>
           <div className="print-sub">{pageMeta.sub}</div>
-          <div className="print-meta">ศูนย์อนามัยที่ 7 ขอนแก่น · ข้อมูล ณ {formatThaiDateTime(now)}</div>
+          <div className="print-meta">ศูนย์อนามัยที่ 7 ขอนแก่น · ข้อมูลรอบ {thaiDateShort(now)} · {thaiHourRound(now)}</div>
         </div>
       </div>
 
@@ -1207,8 +1211,8 @@ const App = () => {
             <div className="hero-foot">
               <div className="datebox">
                 <div className="d">{thaiDateFull(now)}</div>
-                <div className="t">เวลา {thaiClock(now)}</div>
-                <div className="u">ข้อมูลอัปเดตทุก 1 ชั่วโมง</div>
+                <div className="t">เวลา {thaiHourRound(now)}</div>
+                <div className="u">รอบถัดไป {thaiHourRound(nextRefresh)} · อัปเดตทุก 1 ชั่วโมง</div>
               </div>
               <div className="org">
                 <img src="images/logo.png" alt="ศูนย์อนามัยที่ 7 ขอนแก่น"/>
@@ -1235,7 +1239,8 @@ const App = () => {
                 <button className="chip export-one-page-btn" onClick={() => window.exportOnePage(page === 'districts')} title={page === 'districts' ? 'Export หน้านี้เป็น PDF (ครบ 76 อำเภอ · 2 แผ่น)' : 'Export หน้านี้เป็น PDF แบบ one page'}>
                   <Icon name="download" size={14}/> <span className="label">One Page</span>
                 </button>
-                <div className="chip"><Icon name="cal" size={14}/> {formatThaiDateTime(now)}</div>
+                {/* บอกรอบข้อมูลให้ตรงกับกล่องวันที่บนหัวแถบ ไม่ให้สองที่บนจอเดียวกันขัดกัน */}
+                <div className="chip"><Icon name="cal" size={14}/> {thaiDateShort(now)} · {thaiHourRound(now)}</div>
                 <button className="btn-icon" title="รีเฟรชข้อมูล" onClick={() => { fetchGISDA(); fetchDiseaseWeekly(); fetchCleanRooms(); fetchForecast(); fetchHourly(); }}><Icon name="refresh"/></button>
               </div>
             </div>
@@ -1257,7 +1262,7 @@ const App = () => {
             </div>
             <div className="next">
               <b>🔄 รอบติดตามถัดไป</b>
-              <span>{thaiDateFull(nextRefresh)} เวลา {thaiClock(nextRefresh)}</span>
+              <span>{thaiDateFull(nextRefresh)} เวลา {thaiHourRound(nextRefresh)}</span>
             </div>
           </div>
         </main>
