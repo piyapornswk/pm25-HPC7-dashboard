@@ -2,7 +2,7 @@
 const { useState: useState1, useMemo: useMemo1, useEffect: useEffect1, useRef: useRef1 } = React;
 
 // ===== แผนที่จังหวัด (Leaflet + OpenStreetMap · ไม่ต้องใช้ API key) =====
-const ProvinceMapView = ({ showLayer, selStation, setSelStation, roomTypes }) => {
+const ProvinceMapView = ({ showLayer, selStation, setSelStation, roomTypes, roomQualifiedOnly }) => {
   const mapEl   = useRef1(null);
   const mapInst = useRef1(null);
   const layerRef = useRef1(null);   // เลเยอร์ที่วาดอยู่ตอนนี้ (ขอบเขตจังหวัด หรือ ห้องปลอดฝุ่น)
@@ -109,7 +109,9 @@ const ProvinceMapView = ({ showLayer, selStation, setSelStation, roomTypes }) =>
       const group = window.L.layerGroup().addTo(map);
       const all = window.CLEAN_ROOM_POINTS || [];
       // roomTypes = รายการประเภทที่ผู้ใช้เลือกไว้ (ไม่ส่งมา = เอาทุกประเภท)
-      const pts = roomTypes ? all.filter(p => roomTypes.indexOf(p.key) >= 0) : all;
+      const pts = all
+        .filter(p => !roomTypes || roomTypes.indexOf(p.key) >= 0)
+        .filter(p => !roomQualifiedOnly || p.qualified);
       const colorOf = {}, emojiOf = {};
       (window.CLEAN_ROOM_TYPES || []).forEach(t => { colorOf[t.key] = t.color; emojiOf[t.key] = t.emoji; });
 
@@ -123,7 +125,9 @@ const ProvinceMapView = ({ showLayer, selStation, setSelStation, roomTypes }) =>
           .filter(Boolean).join(' ');
         const html = `<b>${emojiOf[p.key] || '📍'} ${p.name}</b><br>${p.type}` +
           (where ? `<br>${where}` : '') +
-          (p.result ? `<br>ผลประเมิน: <b>${p.result}</b>` : '');
+          (p.result ? `<br>ผลประเมิน: <b>${p.result}</b>` : '') +
+          (p.assessed ? `<br>ประเมินตนเองเมื่อ ${p.assessed}` : '') +
+          `<br>${p.qualified ? '✅ ผ่านเกณฑ์' : '⚪ ไม่ผ่านเกณฑ์ (ไม่ผ่าน หรือประเมินเกิน 1 ปี)'}`;
         window.bindHoverPopup(map, popupRef.current, dot, () => html);
       });
 
@@ -143,7 +147,7 @@ const ProvinceMapView = ({ showLayer, selStation, setSelStation, roomTypes }) =>
     }
 
     return () => { cancelled = true; };
-  }, [showLayer, selStation, roomTypes && roomTypes.join(',')]);
+  }, [showLayer, selStation, roomTypes && roomTypes.join(','), roomQualifiedOnly]);
 
   if (!window.hasLeaflet()) {
     return (
@@ -262,6 +266,10 @@ const PageOverview = ({ status = {} }) => {
   const [showLayer, setShowLayer] = useState1('stations');
   // ประเภทห้องปลอดฝุ่นที่เลือกแสดงบนแผนที่ (เริ่มต้น = ทุกประเภท)
   const [roomTypes, setRoomTypes] = useState1((window.CLEAN_ROOM_TYPES || []).map(t => t.key));
+  // ค่าเริ่มต้นแสดงเฉพาะที่ผ่านเกณฑ์ทางการ ให้ตรงกับตัวเลขในการ์ด KPI
+  const [roomQualifiedOnly, setRoomQualifiedOnly] = useState1(true);
+  // กลุ่มหมุดที่นับอยู่ — ใช้ชุดเดียวกันทั้งปุ่มกรอง คำอธิบาย และแผนที่ ตัวเลขจะได้ไม่ขัดกัน
+  const roomPool = (window.CLEAN_ROOM_POINTS || []).filter(p => !roomQualifiedOnly || p.qualified);
   const [behaviorProv, setBehaviorProv] = useState1('ALL');
 
   // ข้อมูลสถานีจริงจาก Air4Thai มาถึงหรือยัง
@@ -286,11 +294,24 @@ const PageOverview = ({ status = {} }) => {
   }, []);
 
   const totalCleanRooms = window.CLEAN_ROOMS.reduce((a, b) => a + b.total, 0);
+  // ตัวเลขทางการ: อาคารสาธารณะ · ประเมินตนเองผ่าน · อายุไม่เกิน 1 ปี (คิดใน app.jsx)
+  // ถ้ายังไม่ได้ดึงสด (ค่าสำรองใน data.js ไม่มี qualified) จะเป็น null แล้วโชว์ "–"
+  const qualifiedCleanRooms = window.CLEAN_ROOMS.every(c => Number.isFinite(c.qualified))
+    ? window.CLEAN_ROOMS.reduce((a, b) => a + b.qualified, 0)
+    : null;
   // รวมจำนวนแต่ละประเภทจากทุกจังหวัด
+  // นับรายประเภทตามเกณฑ์ทางการถ้ามีข้อมูลสด ไม่งั้นใช้ทะเบียนทั้งหมด (ค่าสำรอง)
+  const useQualified = qualifiedCleanRooms !== null;
+  const typeCount = (cr, key) => useQualified ? ((cr.qByType && cr.qByType[key]) || 0) : (cr[key] || 0);
   const totalsByType = window.CLEAN_ROOM_TYPES.reduce((acc, t) => {
-    acc[t.key] = window.CLEAN_ROOMS.reduce((sum, cr) => sum + (cr[t.key] || 0), 0);
+    acc[t.key] = window.CLEAN_ROOMS.reduce((sum, cr) => sum + typeCount(cr, t.key), 0);
     return acc;
   }, {});
+  const asOfText = (() => {
+    const d = new Date();
+    const m = ['มกราคม','กุมภาพันธ์','มีนาคม','เมษายน','พฤษภาคม','มิถุนายน','กรกฎาคม','สิงหาคม','กันยายน','ตุลาคม','พฤศจิกายน','ธันวาคม'];
+    return `${d.getDate()} ${m[d.getMonth()]} ${d.getFullYear() + 543}`;
+  })();
   // สเกล donut: ปัดขึ้นเป็นหลักร้อยเหนือจังหวัดที่มากสุด (RET ~482 → 500)
   const cleanRoomDonutMax = Math.max(100, Math.ceil(Math.max(...window.CLEAN_ROOMS.map(c => c.total)) / 100) * 100);
   // ยอดผู้ป่วยสะสมจริง = รวม 4 กลุ่มโรค × ทุกสัปดาห์ ของทั้งเขต (จาก window.DISEASE_WEEKLY.ALL)
@@ -354,10 +375,14 @@ const PageOverview = ({ status = {} }) => {
         <div className="kpi">
           <div className="glow" style={{ background: 'var(--p-mint)' }} />
           <div className="kpi-inner">
-            <div className="kpi-label">ห้องปลอดฝุ่นที่ขึ้นทะเบียน</div>
-            <div className="kpi-value">{room ? totalCleanRooms.toLocaleString() : <Connecting/>}</div>
-            <div className="kpi-foot">
-              <span>ในเดือนนี้</span>
+            <div className="kpi-label">ห้องปลอดฝุ่น · ผ่านเกณฑ์</div>
+            <div className="kpi-value">
+              {!room ? <Connecting/> : (qualifiedCleanRooms === null ? '–' : qualifiedCleanRooms.toLocaleString())}
+              {room && qualifiedCleanRooms !== null && <span style={{ fontSize: 14, color: '#6F7489', fontWeight: 500 }}> ห้อง</span>}
+            </div>
+            <div className="kpi-foot" style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 2 }}>
+              <span>อาคารสาธารณะ · ประเมินตนเองผ่าน · อายุไม่เกิน 1 ปี</span>
+              {room && <span style={{ fontSize: 11, color: '#6F7489' }}>จากทะเบียนทั้งหมด {totalCleanRooms.toLocaleString()} แห่ง</span>}
             </div>
           </div>
         </div>
@@ -394,9 +419,19 @@ const PageOverview = ({ status = {} }) => {
             {/* เลือกประเภทห้องปลอดฝุ่นที่จะแสดงบนแผนที่ */}
             {showLayer === 'rooms' && (
               <div className="room-filter">
+                {/* สลับระหว่าง "เฉพาะผ่านเกณฑ์ทางการ" กับ "ทะเบียนทั้งหมด" */}
+                <button
+                  className={'rf-chip ' + (roomQualifiedOnly ? 'on' : '')}
+                  style={roomQualifiedOnly ? { borderColor: 'var(--navy)', background: 'rgba(13,43,78,.08)' } : null}
+                  title="อาคารสาธารณะ · ประเมินตนเองผ่าน · อายุไม่เกิน 1 ปี"
+                  onClick={() => setRoomQualifiedOnly(!roomQualifiedOnly)}>
+                  <span className="rf-emoji">{roomQualifiedOnly ? '✅' : '⬜'}</span>
+                  <span>เฉพาะผ่านเกณฑ์</span>
+                </button>
+                <span style={{ width: 1, height: 22, background: 'var(--border)', margin: '0 2px' }}/>
                 {(window.CLEAN_ROOM_TYPES || []).map(t => {
                   const on = roomTypes.indexOf(t.key) >= 0;
-                  const n = (window.CLEAN_ROOM_POINTS || []).filter(p => p.key === t.key).length;
+                  const n = roomPool.filter(p => p.key === t.key).length;
                   return (
                     <button
                       key={t.key}
@@ -423,7 +458,8 @@ const PageOverview = ({ status = {} }) => {
               </div>
             )}
             <div className="map-wrap">
-              <ProvinceMapView showLayer={showLayer} selStation={selStation} setSelStation={setSelStation} roomTypes={roomTypes}/>
+              <ProvinceMapView showLayer={showLayer} selStation={selStation} setSelStation={setSelStation}
+                roomTypes={roomTypes} roomQualifiedOnly={roomQualifiedOnly}/>
 
               {/* บังแผนที่ไว้จนกว่าจะได้ค่าฝุ่นจริง ไม่งั้นจะระบายสีจังหวัดด้วยค่าตั้งต้น */}
               {!airLive && showLayer === 'stations' && (
@@ -440,13 +476,15 @@ const PageOverview = ({ status = {} }) => {
               {/* คำอธิบายสี — สลับตามชั้นที่เลือก */}
               {showLayer === 'rooms' ? (
                 <div className="legend" style={{ zIndex: 500 }}>
-                  <div style={{ fontWeight: 600, marginBottom: 6, fontSize: 12 }}>ประเภทห้องปลอดฝุ่น</div>
+                  <div style={{ fontWeight: 600, marginBottom: 6, fontSize: 12 }}>
+                    {roomQualifiedOnly ? 'ห้องปลอดฝุ่นผ่านเกณฑ์' : 'ห้องปลอดฝุ่น · ทะเบียนทั้งหมด'}
+                  </div>
                   {(window.CLEAN_ROOM_TYPES || []).filter(t => roomTypes.indexOf(t.key) >= 0).map((t, i) => (
                     <div key={i} className="legend-row">
                       <span className="legend-sw" style={{ background: t.color }} />
                       <span style={{ width: 100 }}>{t.emoji} {t.short}</span>
                       <span style={{ color: '#6F7489' }}>
-                        {(window.CLEAN_ROOM_POINTS || []).filter(p => p.key === t.key).length} แห่ง
+                        {roomPool.filter(p => p.key === t.key).length} {roomQualifiedOnly ? 'ห้อง' : 'แห่ง'}
                       </span>
                     </div>
                   ))}
@@ -454,9 +492,9 @@ const PageOverview = ({ status = {} }) => {
                     <div style={{ fontSize: 11.5, color: '#6F7489' }}>ยังไม่ได้เลือกประเภทใดเลย</div>
                   )}
                   <div style={{ fontSize: 10.5, color: '#6F7489', marginTop: 7, lineHeight: 1.5, maxWidth: 215 }}>
-                    แสดง {(window.CLEAN_ROOM_POINTS || []).filter(p => roomTypes.indexOf(p.key) >= 0).length} จาก {(window.CLEAN_ROOM_POINTS || []).length} แห่ง
+                    แสดง {roomPool.filter(p => roomTypes.indexOf(p.key) >= 0).length} จาก {roomPool.length} {roomQualifiedOnly ? 'ห้องที่ผ่านเกณฑ์' : 'แห่ง'}
                     {window.CLEAN_ROOM_DROPPED > 0 &&
-                      ` · อีก ${window.CLEAN_ROOM_DROPPED} แห่งพิกัดผิดจึงไม่แสดง`}
+                      ` · อีก ${window.CLEAN_ROOM_DROPPED} แห่งพิกัดผิดจึงไม่ลงหมุด`}
                   </div>
                 </div>
               ) : (
@@ -626,8 +664,16 @@ const PageOverview = ({ status = {} }) => {
       <div className="card">
         <div className="card-h">
           <div>
-            <h3 className="card-t">ห้องปลอดฝุ่น (Clean Room) · เขตสุขภาพที่ 7</h3>
-            <div className="card-st">{window.CLEAN_ROOM_TYPES.length} ประเภทอาคาร · {totalCleanRooms.toLocaleString()} แห่ง · ข้อมูลจริงจาก podfoon อนามัย</div>
+            <h3 className="card-t">สถานการณ์ห้องปลอดฝุ่น · เขตสุขภาพที่ 7</h3>
+            {useQualified ? (
+              <div className="card-st">
+                อาคารสาธารณะ · ประเมินตนเองผ่าน อายุไม่เกิน 1 ปี
+                <br/>ทะเบียน ณ {asOfText} · ผ่านเกณฑ์ <b>{qualifiedCleanRooms.toLocaleString()}</b> ห้อง
+                จากทะเบียนทั้งหมด {totalCleanRooms.toLocaleString()} แห่ง · ข้อมูลจากระบบปอดฟู กรมอนามัย
+              </div>
+            ) : (
+              <div className="card-st">ทะเบียนทั้งหมด {totalCleanRooms.toLocaleString()} แห่ง (ค่าสำรอง · กำลังดึงข้อมูลสดเพื่อคัดตามเกณฑ์)</div>
+            )}
           </div>
           <div className="flex gap-2 center" style={{ flexWrap:'wrap' }}>
             {window.CLEAN_ROOM_TYPES.map(t => (
@@ -646,12 +692,24 @@ const PageOverview = ({ status = {} }) => {
                 <div key={cr.prov} className="clean-room-card"
                 onMouseEnter={(e) => e.currentTarget.style.transform = 'translateY(-2px)'}
                 onMouseLeave={(e) => e.currentTarget.style.transform = 'none'}>
-                  <Donut value={cr.total} max={cleanRoomDonutMax} size={88} color={prov.code === 'KKN' ? '#3B9FD6' : prov.code === 'KSN' ? '#EE8035' : prov.code === 'MKM' ? '#3FAE6B' : '#7A52CC'} label={cr.total} sub="แห่ง" />
+                  {/* วงแหวน = สัดส่วนที่ผ่านเกณฑ์จากทะเบียนทั้งหมดของจังหวัด */}
+                  <Donut
+                    value={useQualified ? cr.qualified : cr.total}
+                    max={useQualified ? Math.max(cr.total, 1) : cleanRoomDonutMax}
+                    size={88}
+                    color={prov.code === 'KKN' ? '#3B9FD6' : prov.code === 'KSN' ? '#EE8035' : prov.code === 'MKM' ? '#3FAE6B' : '#7A52CC'}
+                    label={useQualified ? cr.qualified : cr.total}
+                    sub={useQualified ? 'ห้อง' : 'แห่ง'} />
                   <div className="clean-room-info">
                     <div style={{ fontWeight: 600, fontSize: 14 }}>{prov.name}</div>
+                    {useQualified && (
+                      <div style={{ fontSize: 11, color: '#6F7489', marginTop: 2 }}>
+                        ผ่านเกณฑ์ {cr.total ? Math.round(cr.qualified / cr.total * 100) : 0}% ของทะเบียน {cr.total} แห่ง
+                      </div>
+                    )}
                     <div style={{ fontSize: 11.5, color: '#6F7489', marginTop: 6, display: 'flex', flexDirection: 'column', gap: 3 }}>
                       {window.CLEAN_ROOM_TYPES.map(t => (
-                        <span key={t.key}>{t.short} <strong style={{ color: '#1B1E2C' }}>{cr[t.key]}</strong></span>
+                        <span key={t.key}>{t.short} <strong style={{ color: '#1B1E2C' }}>{typeCount(cr, t.key)}</strong></span>
                       ))}
                     </div>
                   </div>

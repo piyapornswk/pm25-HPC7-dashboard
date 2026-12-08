@@ -136,6 +136,10 @@ const PrintOnePageSheet = ({ page, pageMeta, now, status }) => {
   const rooms = window.CLEAN_ROOMS || [];
   const roomTypes = window.CLEAN_ROOM_TYPES || [];
   const cleanTotal = sum(rooms.map(r => r.total));
+  // เกณฑ์ทางการ (อาคารสาธารณะ · ประเมินตนเองผ่าน · อายุไม่เกิน 1 ปี) — ให้ตรงกับหน้าเว็บ
+  const roomQ = rooms.length && rooms.every(r => Number.isFinite(r.qualified));
+  const cleanQ = roomQ ? sum(rooms.map(r => r.qualified)) : null;
+  const roomCell = (r, key) => roomQ ? ((r.qByType && r.qByType[key]) || 0) : (r[key] || 0);
 
   // ===== อัตราป่วย (สะสมรายสัปดาห์ HDC) =====
   const dw = window.DISEASE_WEEKLY || {};
@@ -181,7 +185,9 @@ const PrintOnePageSheet = ({ page, pageMeta, now, status }) => {
     overview: [
       { label:'PM2.5 เฉลี่ยทั้งเขต', value: fmt(gisdaAvg), unit:'µg/m³', color: band(gisdaAvg).color },
       { label:'สถานีตรวจวัด Air4Thai', value: (window.STATIONS || []).length, unit:'สถานี', color: '#3B9FD6' },
-      { label:'ห้องปลอดฝุ่นที่ขึ้นทะเบียน', value: intTh(cleanTotal), unit:'แห่ง', color: '#DFF3E7' },
+      roomQ
+        ? { label:'ห้องปลอดฝุ่นผ่านเกณฑ์', value: intTh(cleanQ), unit:'ห้อง', color: '#DFF3E7' }
+        : { label:'ห้องปลอดฝุ่นที่ขึ้นทะเบียน', value: intTh(cleanTotal), unit:'แห่ง', color: '#DFF3E7' },
       { label:`ผู้ป่วยสะสม W1–W${nWeeks}`, value: intTh(diseaseTotal), unit:'ราย', color: '#FCE0E5' },
     ],
     compare: [
@@ -293,7 +299,12 @@ const PrintOnePageSheet = ({ page, pageMeta, now, status }) => {
         </div>
 
         <div className="print-panel">
-          <h4>ห้องปลอดฝุ่น (Clean Room) · รวม {intTh(cleanTotal)} แห่ง</h4>
+          <h4>{roomQ
+            ? <>สถานการณ์ห้องปลอดฝุ่น · ผ่านเกณฑ์ {intTh(cleanQ)} ห้อง</>
+            : <>ห้องปลอดฝุ่น (Clean Room) · รวม {intTh(cleanTotal)} แห่ง</>}</h4>
+          {roomQ && <div className="print-note" style={{ marginTop: '-1mm', marginBottom: '1mm' }}>
+            อาคารสาธารณะ · ประเมินตนเองผ่าน อายุไม่เกิน 1 ปี · จากทะเบียนทั้งหมด {intTh(cleanTotal)} แห่ง
+          </div>}
           <table className="print-table">
             <thead>
               <tr><th>จังหวัด</th>{roomTypes.map(t => <th key={t.key} className="num">{t.short}</th>)}<th className="num">รวม</th></tr>
@@ -302,14 +313,14 @@ const PrintOnePageSheet = ({ page, pageMeta, now, status }) => {
               {rooms.map(r => (
                 <tr key={r.prov}>
                   <td>{provName[r.prov] || r.prov}</td>
-                  {roomTypes.map(t => <td key={t.key} className="num">{intTh(r[t.key])}</td>)}
-                  <td className="num strong">{intTh(r.total)}</td>
+                  {roomTypes.map(t => <td key={t.key} className="num">{intTh(roomCell(r, t.key))}</td>)}
+                  <td className="num strong">{intTh(roomQ ? r.qualified : r.total)}</td>
                 </tr>
               ))}
               <tr className="total">
                 <td>รวมทั้งเขต</td>
-                {roomTypes.map(t => <td key={t.key} className="num">{intTh(sum(rooms.map(r => r[t.key])))}</td>)}
-                <td className="num strong">{intTh(cleanTotal)}</td>
+                {roomTypes.map(t => <td key={t.key} className="num">{intTh(sum(rooms.map(r => roomCell(r, t.key))))}</td>)}
+                <td className="num strong">{intTh(roomQ ? cleanQ : cleanTotal)}</td>
               </tr>
             </tbody>
           </table>
@@ -986,14 +997,39 @@ const App = () => {
       const valid = results.filter(x => x && Array.isArray(x.rooms));
       if (!valid.length) return; // ดึงไม่ได้ → ใช้ snapshot เดิม
 
+      // ===== เกณฑ์นับทางการของงานห้องปลอดฝุ่น (ธ.ค. 2569) =====
+      // "อาคารสาธารณะ · ประเมินตนเองผ่าน · อายุไม่เกิน 1 ปี"
+      //   - อาคารสาธารณะ = ทุกประเภทยกเว้นที่พักอาศัย
+      //   - ผ่าน        = EvaluationResult เป็น "ผ่าน"
+      //   - ไม่เกิน 1 ปี = SelfAssessment ไม่เก่ากว่า 365 วันนับจากวันนี้
+      // ทะเบียนทั้งหมดยังเก็บไว้ (total) เพราะใช้ดูภาพรวมการขึ้นทะเบียน
+      const oneYearAgo = new Date();
+      oneYearAgo.setFullYear(oneYearAgo.getFullYear() - 1);
+      // เทียบเป็น "วัน" ไม่ใช่ "เวลา" — ที่ประเมินตรงวันครบ 1 ปีพอดียังนับว่าไม่เกิน 1 ปี
+      // (เคยพลาด: เทียบรวมเวลาของวัน ขอนแก่น 5 แห่งที่ประเมิน 8 ธ.ค. 68 หายไปตั้งแต่ช่วงสาย
+      //  ตัวเลขบนเว็บเลยขยับไปตามชั่วโมงที่เปิดดู และไม่ตรงกับที่คำนวณด้วยวันที่ล้วน)
+      oneYearAgo.setHours(0, 0, 0, 0);
+      const qualifies = (rm) => {
+        if (String(rm.Type || '').trim() === 'ที่พักอาศัย') return false;
+        if (String(rm.EvaluationResult || '').trim() !== 'ผ่าน') return false;
+        const s = String(rm.SelfAssessment || '').slice(0, 10);
+        if (s.length !== 10) return false;
+        const d = new Date(s + 'T00:00:00');
+        return !isNaN(d) && d >= oneYearAgo;
+      };
+
       const map = {};
       const points = [];
       let dropped = 0;
       valid.forEach(({ id, rooms }) => {
         const code = CLEANROOM_PROV[id];
-        const c = { prov: code, health: 0, office: 0, childDev: 0, school: 0, convention: 0, other: 0, total: rooms.length };
+        const c = { prov: code, health: 0, office: 0, childDev: 0, school: 0, convention: 0, other: 0,
+                    total: rooms.length, qualified: 0,
+                    qByType: { health: 0, office: 0, childDev: 0, school: 0, convention: 0, other: 0 } };
         rooms.forEach(rm => {
           const k = typeMap[rm.Type]; if (k) c[k]++; else c.other++;
+          const ok = qualifies(rm);
+          if (ok) { c.qualified++; c.qByType[k || 'other']++; }
           // เก็บพิกัดรายแห่งไว้ลงหมุดบนแผนที่
           // ⚠️ ข้อมูลต้นทางมีพิกัดเพี้ยนราว 2% (ลาตินจูดพิมพ์ 16 เป็น 10 ไปตกอ่าวไทย,
           //    ใส่ค่าเดียวกันทั้งสองช่อง, พิกัดเชียงใหม่) ต้องกรองด้วยกรอบเขต 7 ก่อน
@@ -1006,6 +1042,8 @@ const App = () => {
               district: rm.District || '', subdistrict: rm.Subdistrict || '',
               type: rm.Type || '(ไม่ระบุ)', key: k || 'other',
               result: rm.EvaluationResult || '',
+              assessed: String(rm.SelfAssessment || '').slice(0, 10),
+              qualified: ok,
             });
           } else { dropped++; }
         });
