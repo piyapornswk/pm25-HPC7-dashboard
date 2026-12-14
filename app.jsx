@@ -22,6 +22,91 @@ const PM25_PROV_IDN = { KKN: 40, KSN: 46, MKM: 44, RET: 45 };
 const CLEANROOM_URL = 'https://podfoon.anamai.moph.go.th/api/cleanroom/province/';
 const CLEANROOM_PROV = { '28': 'KKN', '34': 'KSN', '32': 'MKM', '33': 'RET' }; // PROVINCE_ID เขตสุขภาพที่ 7
 
+// ====== ดึงค่าฝุ่นจากต้นทางตรง (ธ.ค. 2569) ======
+// เดิมทุกตัวผ่าน Google Apps Script พอโควตา urlfetch รายวันของบัญชีเต็ม
+// ชีตขึ้น #ERROR! แล้วส่ง stations:[] กลับมาพร้อม HTTP 200 หน้าแรกเลยว่างทั้งที่ต้นทางปกติดี
+// (เกิดจริง 14 ธ.ค. 2569 วันที่ฝุ่นเกินมาตรฐาน 3 จังหวัด)
+// ต้นทางทั้ง 3 แห่งเปิด CORS (*) จึงดึงตรงจากเบราว์เซอร์ได้ · GAS เก็บไว้เป็นตัวสำรอง
+const GISTDA_REST = 'https://pm25.gistda.or.th/rest/';
+// ใช้ air4thai.com เพราะ air4thai.pcd.go.th ส่งข้อมูลชุดเดียวกันแต่ไม่เปิด CORS
+const AIR4THAI_DIRECT = 'https://air4thai.com/forweb/getAQI_JSON.php';
+const DUSTBOY_DIRECT = 'https://www.cmuccdc.org/api/ccdc/province/';
+const R7_PROVS = [
+  { name: 'ขอนแก่น',   en: 'Khon Kaen',     idn: 40, dustboy: 28 },
+  { name: 'กาฬสินธุ์',  en: 'Kalasin',       idn: 46, dustboy: 34 },
+  { name: 'มหาสารคาม', en: 'Maha Sarakham', idn: 44, dustboy: 32 },
+  { name: 'ร้อยเอ็ด',   en: 'Roi Et',        idn: 45, dustboy: 33 },
+];
+const isPm = (v) => v !== null && v !== '' && Number.isFinite(+v) && +v >= 0;
+
+const fetchOk = (url, ms = 25000) => {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), ms);
+  return fetch(url, { cache: 'no-store', signal: ctl.signal })
+    .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); })
+    .finally(() => clearTimeout(t));
+};
+const fetchJson = (url, ms) => fetchOk(url, ms).then(t => JSON.parse(t));
+
+// CSV รายตำบลของ GISTDA มีทุกชั่วโมงของวัน -> เอาเฉพาะชั่วโมงล่าสุดที่ลงครบ
+const parseTambonCsv = (text) => {
+  const rows = text.replace(/^﻿/, '').split(/\r?\n/).slice(1)
+    .map(l => l.split(',').map(s => s.trim()))
+    .filter(c => c.length >= 6 && isPm(c[3]));
+  const count = {};
+  rows.forEach(c => { count[c[5]] = (count[c[5]] || 0) + 1; });
+  const full = Math.max(0, ...Object.values(count)) * 0.9;
+  const last = Object.keys(count).filter(h => count[h] >= full).sort().pop();
+  return rows.filter(c => c[5] === last)
+    .map(c => ({ province: c[0], district: c[1], tambon: c[2], pm25: c[3] }));
+};
+const loadTambons = (idn) => {
+  const day = (back) => new Date(Date.now() + 7 * 3600e3 - back * 864e5).toISOString().slice(0, 10);
+  const get = (back) => fetchOk(GISTDA_REST + 'getPM25by24hrsTambonAsCSV?dt1=' + day(back) + '&id=' + idn).then(parseTambonCsv);
+  // หลังเที่ยงคืนใหม่ๆ ไฟล์ของวันนี้ยังว่าง -> ใช้ชั่วโมงสุดท้ายของเมื่อวาน
+  return get(0).then(t => t.length ? t : get(1));
+};
+const loadGistdaDirect = () => Promise.all(R7_PROVS.map(p => Promise.all([
+  fetchJson(GISTDA_REST + 'getPM25byAmphoe?pv_idn=' + p.idn),
+  // รายตำบลล้มได้โดยไม่พารายอำเภอล้มไปด้วย
+  loadTambons(p.idn).catch(e => { console.warn('GISTDA รายตำบลดึงไม่ได้:', p.name, e); return []; }),
+]).then(([amp, tambons]) => ({
+  districts: (amp.data || []).filter(a => isPm(a.pm25))
+    .map(a => ({ province: p.name, district: a.ap_tn, pm25: a.pm25 })),
+  tambons,
+})))).then(list => ({
+  provinces: [],
+  districts: list.flatMap(x => x.districts),
+  tambons: list.flatMap(x => x.tambons),
+  lastUpdated: new Date().toISOString(),
+}));
+// ต้องมีค่าจริงครบทั้ง 4 จังหวัด ไม่งั้นหน้ารายอำเภอจะโชว์บางจังหวัดเป็น "0 อำเภอ"
+const gistdaComplete = (d) => R7_PROVS.every(p =>
+  (d.districts || []).some(x => x.province === p.name && isPm(x.pm25)));
+
+const loadAir4ThaiDirect = () => fetchJson(AIR4THAI_DIRECT).then(j => ({
+  stations: (j.stations || []).map(s => {
+    const p = R7_PROVS.find(x => String(s.areaEN || '').trim().endsWith(x.en));
+    const pm = s.AQILast && s.AQILast.PM25;
+    return p && { name: s.nameTH, province: p.name, lat: s.lat, lng: s.long,
+                  pm25: pm && isPm(pm.value) ? pm.value : -1 };   // -1 = สถานีไม่ส่งข้อมูล
+  }).filter(Boolean),
+}));
+
+const loadDustboyDirect = () => Promise.all(R7_PROVS.map(p =>
+  fetchJson(DUSTBOY_DIRECT + p.dustboy).then(list => (Array.isArray(list) ? list : [])
+    .filter(s => isPm(s.pm25))
+    .map(s => ({ name: s.dustboy_name, province: p.name, pm25: s.pm25 })))
+)).then(list => ({ stations: list.flat() }));
+
+const loadDirectOr = (label, direct, gasUrl, ok) =>
+  direct().then(d => { if (!ok(d)) throw new Error('ข้อมูลไม่ครบ'); return d; })
+    .catch(e => {
+      console.warn(label + ' ดึงตรงไม่สำเร็จ ลองตัวสำรอง GAS:', e);
+      return fetchJson(gasUrl, 60000).then(d => { if (!ok(d)) throw new Error('GAS ไม่มีข้อมูล'); return d; });
+    })
+    .catch(e => { console.error(label + ' ดึงไม่สำเร็จทั้งสองทาง:', e); return null; });
+
 // ====== แปลงวันที่เป็นภาษาไทย ======
 const THAI_MONTHS = ['ม.ค.','ก.พ.','มี.ค.','เม.ย.','พ.ค.','มิ.ย.','ก.ค.','ส.ค.','ก.ย.','ต.ค.','พ.ย.','ธ.ค.'];
 const formatThaiDateTime = (d) => {
@@ -80,7 +165,7 @@ window.exportToExcel = () => {
   XLSX.writeFile(wb, `PM25_GISDA_${stamp}.xlsx`);
 };
 
-// multi = true -> ปล่อยให้ไหลได้หลายแผ่น (ใช้กับหน้ารายอำเภอที่มี 76 อำเภอ)
+// multi = true -> ปล่อยให้ไหลได้หลายแผ่น (ใช้กับหน้ารายอำเภอที่มี 77 อำเภอ)
 window.exportOnePage = (multi) => {
   const root = document.documentElement;
   const body = document.body;
@@ -667,10 +752,11 @@ const App = () => {
   const fetchGISDA = useCallbackApp(() => {
     lastAirFetch.current = Date.now();
     setFetchStatus('loading');
+    // ต้นทางตรงก่อน ถ้าไม่ได้ค่อยใช้ GAS สำรอง (ดูเหตุผลที่หัวข้อ "ดึงค่าฝุ่นจากต้นทางตรง")
     Promise.all([
-      fetch(GAS_URL).then(r => r.json()).catch(e => { console.error('GISDA fetch failed:', e); return null; }),
-      fetch(AIR4THAI_URL).then(r => r.json()).catch(e => { console.error('Air4Thai fetch failed:', e); return null; }),
-      fetch(DUSTBOY_URL).then(r => r.json()).catch(e => { console.error('Dustboy fetch failed:', e); return null; })
+      loadDirectOr('GISTDA',   loadGistdaDirect,   GAS_URL,      gistdaComplete),
+      loadDirectOr('Air4Thai', loadAir4ThaiDirect, AIR4THAI_URL, d => !!d.stations && d.stations.length > 0),
+      loadDirectOr('Dustboy',  loadDustboyDirect,  DUSTBOY_URL,  d => !!d.stations && d.stations.length > 0)
     ])
       .then(([gisda, air4thai, dustboy]) => {
         const data = gisda || { provinces:[], districts:[], tambons:[] };
@@ -1100,7 +1186,7 @@ const App = () => {
     },
     districts: {
       title: 'ค่าฝุ่น PM2.5 รายอำเภอ–ตำบล เขตสุขภาพที่ 7 · โดย GISTDA',
-      sub: 'เขตสุขภาพที่ 7 · 4 จังหวัด · 76 อำเภอ · จากดาวเทียม'
+      sub: 'เขตสุขภาพที่ 7 · 4 จังหวัด · 77 อำเภอ · จากดาวเทียม'
     },
     heat: {
       title: 'พยากรณ์อุณหภูมิสูงสุด เขตสุขภาพที่ 7',
@@ -1274,7 +1360,7 @@ const App = () => {
                 </div>
               </div>
               <div className="topbar-r">
-                <button className="chip export-one-page-btn" onClick={() => window.exportOnePage(page === 'districts')} title={page === 'districts' ? 'Export หน้านี้เป็น PDF (ครบ 76 อำเภอ · 2 แผ่น)' : 'Export หน้านี้เป็น PDF แบบ one page'}>
+                <button className="chip export-one-page-btn" onClick={() => window.exportOnePage(page === 'districts')} title={page === 'districts' ? 'Export หน้านี้เป็น PDF (ครบ 77 อำเภอ · 2 แผ่น)' : 'Export หน้านี้เป็น PDF แบบ one page'}>
                   <Icon name="download" size={14}/> <span className="label">One Page</span>
                 </button>
                 {/* บอกรอบข้อมูลให้ตรงกับกล่องวันที่บนหัวแถบ ไม่ให้สองที่บนจอเดียวกันขัดกัน */}
