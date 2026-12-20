@@ -3,6 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<!-- บังคับ https เฉพาะโดเมนของเครื่อง .83 (เดิมใช้ URL Rewrite ใน web.config แต่เครื่องที่ไม่มีโมดูลนั้นจะล่มทั้งเว็บ) -->
+<script>if(location.protocol==='http:'&&location.hostname==='pm25.kpi-hpc7.com'){location.replace('https://'+location.host+location.pathname+location.search+location.hash);}</script>
 <title>PM2.5 Watch · เขตสุขภาพที่ 7</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
